@@ -2456,14 +2456,16 @@ if main_category == "🎯 Trading & Daily Operations":
                 enriched_orders = enriched_orders.sort_values(by=['WVF_Priority', 'Ticker'])
                 
                 # Display Enriched Table (Left Joined with Oversold Scanner)
-                # Remove internal normalization column for clean display
-                display_cols = [c for c in enriched_orders.columns if c not in ['Ticker_Norm', 'WVF_Priority']]
-                
-                # Reorder columns to put Ticker first and WVF Bar Status last
-                core_first = ['Ticker']
-                core_last = ['WVF Bar Status']
-                other_cols = [c for c in display_cols if c not in core_first + core_last]
-                display_cols = core_first + other_cols + core_last
+                # Reorder columns to match Image 1 reference
+                desired_order = [
+                    'Ticker', 'WVF Bar Status', 'Scanner Score', 'Trend', 'Scanner Signal',
+                    'Signal Type', 'Trigger Date', 'Calculated Entry Price (Open)',
+                    'Dynamic Stop Loss', 'Dynamic Take Profit', 'R:R Ratio', 'RSI', 'Strategy'
+                ]
+                display_cols = [c for c in desired_order if c in enriched_orders.columns]
+                # Append any extra columns that were not in the desired list
+                extra_cols = [c for c in enriched_orders.columns if c not in display_cols + ['Ticker_Norm', 'WVF_Priority']]
+                display_cols += extra_cols
                 
                 # Show the signals table with institutional formatting
                 formatted_entry_df = enriched_orders[display_cols].style.format({
