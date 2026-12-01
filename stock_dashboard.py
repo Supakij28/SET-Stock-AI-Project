@@ -35,7 +35,7 @@ from scanner_engine import (
     calculate_quant_indicators, calculate_wvf, get_pre_breakout_scanner, 
     get_recovery_signals, core_strategy_scanner, calculate_conviction_score, 
     get_market_regime as get_engine_market_regime, validate_scanner_accuracy, 
-    get_mtf_confluence, get_signal_performance_stats
+    get_mtf_confluence, get_signal_performance_stats, normalize_ticker_df
 )
 
 # Load .env for local development
@@ -502,7 +502,7 @@ def validate_performance(days_forward=3):
                         actual_entry_high = float(df_hist['High'].iloc[idx])
                         future_data = df_hist.iloc[idx+1 : idx+1+days_forward]
                         
-                        if not future_data.empty:
+                        if not future_data.empty and 'Close' in future_data.columns:
                             t3_close = float(future_data['Close'].iloc[-1])
                             outcome_pct = ((t3_close - entry_price) / entry_price) * 100
                             min_low = float(future_data['Low'].min())
@@ -1329,26 +1329,15 @@ def get_stock_data(ticker, silent=False):
                     df = df[df["symbol"] == clean_ticker].copy()
                 
                 if not df.empty:
-                    col_map = {"close": "Close", "volume": "Volume", "open": "Open", "high": "High", "low": "Low"}
-                    available_cols = [c for c in col_map.keys() if c in df.columns]
-                    if "date" in df.columns and len(available_cols) >= 3:
-                        df['date'] = pd.to_datetime(df['date'])
-                        df = df.set_index("date")
-                        df = df[available_cols].rename(columns=col_map)
-                        
-                        df = df.sort_index()
-                        df = df[~df.index.duplicated(keep='last')]
-                        df = df.ffill().bfill()
-                        
+                    df = normalize_ticker_df(df)
+                    if df is not None:
                         if df.index.tz is not None:
                             df.index = df.index.tz_convert(SET_TZ).tz_localize(None)
                         else:
                             df.index = df.index.tz_localize(None)
                         
-                        needed = ["Open", "High", "Low", "Close", "Volume"]
-                        if all(c in df.columns for c in needed):
-                            save_disk_cache(clean_ticker, df)
-                            return df
+                        save_disk_cache(clean_ticker, df)
+                        return df
             
             # 2. Fallback to yfinance
             yf_ticker = yf.Ticker(clean_ticker)
@@ -1358,18 +1347,13 @@ def get_stock_data(ticker, silent=False):
                 df_yf = yf_ticker.history(period="max", auto_adjust=True)
                 
             if df_yf is not None and not df_yf.empty:
-                needed = ["Open", "High", "Low", "Close", "Volume"]
-                df_yf = df_yf[[c for c in needed if c in df_yf.columns]].copy()
-                df_yf = df_yf.sort_index()
-                df_yf = df_yf[~df_yf.index.duplicated(keep='last')]
-                df_yf = df_yf.ffill().bfill()
-                
-                if df_yf.index.tz is not None:
-                    df_yf.index = df_yf.index.tz_convert(SET_TZ).tz_localize(None)
-                else:
-                    df_yf.index = df_yf.index.tz_localize(None)
-                    
-                if all(c in df_yf.columns for c in needed):
+                df_yf = normalize_ticker_df(df_yf)
+                if df_yf is not None:
+                    if df_yf.index.tz is not None:
+                        df_yf.index = df_yf.index.tz_convert(SET_TZ).tz_localize(None)
+                    else:
+                        df_yf.index = df_yf.index.tz_localize(None)
+                        
                     save_disk_cache(clean_ticker, df_yf)
                     return df_yf
             
@@ -1421,7 +1405,12 @@ def batch_get_stock_data(tickers, force_refresh=False):
                     
                     if df is not None and not df.empty:
                         needed = ["Open", "High", "Low", "Close", "Volume"]
-                        df = df[[c for c in needed if c in df.columns]].copy()
+                        # Check if all needed columns are present
+                        if not all(c in df.columns for c in needed):
+                            print(f"⚠️ Skipping {t}: Missing mandatory columns {needed}")
+                            continue
+                            
+                        df = df[needed].copy()
                         df = df.sort_index()
                         df = df[~df.index.duplicated(keep='last')]
                         df = df.ffill().bfill()
@@ -1572,6 +1561,9 @@ def run_backtest(df, rsi_buy, rsi_sell, rv_min):
 
 # --- 3. DTW Pattern Projection ---
 def get_dtw_projection(df, lookback=40, forecast=20):
+    df = normalize_ticker_df(df)
+    if df is None or 'Close' not in df.columns:
+        return None
     prices = df['Close'].values
     if len(prices) < lookback + forecast + 100: return None
     
@@ -1890,7 +1882,7 @@ def run_set100_batch_scan(tickers, target_date=None):
                 if target_date and not df_future.empty:
                     # Calculate return and max drawdown over next 3 days
                     next_3d = df_future.iloc[:3]
-                    if not next_3d.empty:
+                    if not next_3d.empty and 'Close' in next_3d.columns:
                         # NEW: Use Final Close (Conservative) and Max Potential
                         final_ret = (next_3d['Close'].iloc[-1] / last_price - 1) * 100
                         max_high_ret = (next_3d['High'].max() / last_price - 1) * 100
@@ -2577,7 +2569,12 @@ if main_category == "🎯 Trading & Daily Operations":
                             
                             # Get current price for the selected ticker if possible
                             ticker_to_sell = open_pos_df[open_pos_df['id'] == pos_to_sell]['ticker'].values[0]
-                            current_px = all_data[ticker_to_sell]['Close'].iloc[-1] if ticker_to_sell in all_data else 0.0
+                            
+                            # [POTETO PROTECT] Safe Close price access
+                            current_px = 0.0
+                            if ticker_to_sell in all_data and all_data[ticker_to_sell] is not None:
+                                if 'Close' in all_data[ticker_to_sell].columns and not all_data[ticker_to_sell].empty:
+                                    current_px = float(all_data[ticker_to_sell]['Close'].iloc[-1])
                             
                             exit_px = sell_col2.number_input(f"Exit Price for {ticker_to_sell}", value=float(current_px))
                             
@@ -3015,46 +3012,51 @@ elif main_category == "🌋 Market Insights & Analytics":
                             df_plot.loc[[d.date() in sig_dates for d in df_plot.index], 'Is_Silent_Accum'] = True
                         
                         # --- TRADINGVIEW STYLE CHART ---
-                        latest = df_plot.iloc[-1]
-                        st.markdown(f"""
-                            <div style='background-color: rgba(15, 23, 42, 0.9); padding: 12px; border-radius: 6px; border-left: 4px solid #089981; margin-bottom: 15px;'>
-                                <span style='color: #94a3b8; font-size: 0.85rem;'>{latest.name.strftime('%d %b %Y')}</span>
-                                <div style='margin-top: 5px; display: flex; gap: 15px; color: white;'>
-                                    <span><b>O:</b> {latest['Open']:.2f}</span>
-                                    <span><b>H:</b> {latest['High']:.2f}</span>
-                                    <span><b>L:</b> {latest['Low']:.2f}</span>
-                                    <span><b>C:</b> {latest['Close']:.2f}</span>
-                                    <span style='color: #00FF00;'><b>WVF:</b> {latest['WVF']:.2f}</span>
+                        if not df_plot.empty:
+                            latest = df_plot.iloc[-1]
+                            st.markdown(f"""
+                                <div style='background-color: rgba(15, 23, 42, 0.9); padding: 12px; border-radius: 6px; border-left: 4px solid #089981; margin-bottom: 15px;'>
+                                    <span style='color: #94a3b8; font-size: 0.85rem;'>{latest.name.strftime('%d %b %Y')}</span>
+                                    <div style='margin-top: 5px; display: flex; gap: 15px; color: white;'>
+                                        <span><b>O:</b> {latest['Open']:.2f}</span>
+                                        <span><b>H:</b> {latest['High']:.2f}</span>
+                                        <span><b>L:</b> {latest['Low']:.2f}</span>
+                                        <span><b>C:</b> {latest['Close']:.2f}</span>
+                                        <span style='color: #00FF00;'><b>WVF:</b> {latest['WVF']:.2f}</span>
+                                    </div>
                                 </div>
-                            </div>
-                        """, unsafe_allow_html=True)
+                            """, unsafe_allow_html=True)
 
-                        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[1-wvf_panel_ratio, wvf_panel_ratio])
-                        
-                        # Candlestick
-                        fig.add_trace(go.Candlestick(x=df_plot.index, open=df_plot['Open'], high=df_plot['High'], low=df_plot['Low'], close=df_plot['Close'], name="Price", increasing_line_color='#089981', decreasing_line_color='#F23645', increasing_fillcolor='#089981', decreasing_fillcolor='#F23645', hoverinfo='none'), row=1, col=1)
-                        
-                        # Markers (Size 14 Triangle-up)
-                        wvf_spikes = df_plot[df_plot['Is_WVF_First_Trigger']]
-                        fig.add_trace(go.Scatter(x=wvf_spikes.index, y=wvf_spikes['Low'] * 0.985, mode='markers', marker=dict(symbol='triangle-up', size=14, color='#00FF66', line=dict(width=1, color='black')), name='▲ WVF Climax Signal', hoverinfo='none'), row=1, col=1)
-                        
-                        if show_silent_accum:
-                            sa_spikes = df_plot[df_plot['Is_Silent_Accum']]
-                            fig.add_trace(go.Scatter(x=sa_spikes.index, y=sa_spikes['Low'] * 0.97, mode='markers', marker=dict(symbol='triangle-up', size=14, color='#FF8C00', line=dict(width=1, color='black')), name='▲ Silent Accum Signal', hoverinfo='none'), row=1, col=1)
-                        
-                        # WVF Bars
-                        colors = ['#00FF00' if spike else '#363A45' for spike in df_plot['Is_WVF_Spike']]
-                        fig.add_trace(go.Bar(x=df_plot.index, y=df_plot['WVF'], marker_color=colors, name='WVF Value', showlegend=False, hoverinfo='none'), row=2, col=1)
-                        fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot['WVF_Upper'], line=dict(color='rgba(173, 255, 47, 0.7)', width=1.5, dash='dash'), name='Upper BB', hoverinfo='none'), row=2, col=1)
-                        
-                        # Layout
-                        fig.update_layout(height=800, template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=50, b=10), showlegend=True, legend=dict(orientation="h", yanchor="bottom", y=1.12, xanchor="right", x=0.98), hovermode="x", dragmode='pan')
-                        fig.update_xaxes(showspikes=True, spikemode='across', spikesnap='cursor', spikethickness=1, spikecolor='gray', spikedash='dash', matches='x', showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)')
-                        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])], rangeselector=dict(buttons=list([dict(count=1, label="1M", step="month", stepmode="backward"), dict(count=3, label="3M", step="month", stepmode="backward"), dict(count=6, label="6M", step="month", stepmode="backward"), dict(count=1, label="1Y", step="year", stepmode="backward"), dict(step="all", label="ALL")]), bgcolor="rgba(54, 58, 69, 0.8)", activecolor="#089981", y=1.02, x=0.01), range=[df_plot.index[-120], df_plot.index[-1]], row=1, col=1)
-                        fig.update_yaxes(autorange="reversed", fixedrange=False, showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)', row=2, col=1)
-                        fig.update_yaxes(fixedrange=False, showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)', row=1, col=1)
-                        
-                        st.plotly_chart(fig, use_container_width=True, config={'scrollZoom': True, 'responsive': True, 'displayModeBar': False})
+                            fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03, row_heights=[1-wvf_panel_ratio, wvf_panel_ratio])
+                            
+                            # Candlestick
+                            fig.add_trace(go.Candlestick(x=df_plot.index, open=df_plot['Open'], high=df_plot['High'], low=df_plot['Low'], close=df_plot['Close'], name="Price", increasing_line_color='#089981', decreasing_line_color='#F23645', increasing_fillcolor='#089981', decreasing_fillcolor='#F23645', hoverinfo='none'), row=1, col=1)
+                            
+                            # Markers (Size 14 Triangle-up)
+                            wvf_spikes = df_plot[df_plot['Is_WVF_First_Trigger']]
+                            if not wvf_spikes.empty:
+                                fig.add_trace(go.Scatter(x=wvf_spikes.index, y=wvf_spikes['Low'] * 0.985, mode='markers', marker=dict(symbol='triangle-up', size=14, color='#00FF66', line=dict(width=1, color='black')), name='▲ WVF Climax Signal', hoverinfo='none'), row=1, col=1)
+                            
+                            if show_silent_accum:
+                                sa_spikes = df_plot[df_plot['Is_Silent_Accum']]
+                                if not sa_spikes.empty:
+                                    fig.add_trace(go.Scatter(x=sa_spikes.index, y=sa_spikes['Low'] * 0.97, mode='markers', marker=dict(symbol='triangle-up', size=14, color='#FF8C00', line=dict(width=1, color='black')), name='▲ Silent Accum Signal', hoverinfo='none'), row=1, col=1)
+                            
+                            # WVF Bars
+                            colors = ['#00FF00' if spike else '#363A45' for spike in df_plot['Is_WVF_Spike']]
+                            fig.add_trace(go.Bar(x=df_plot.index, y=df_plot['WVF'], marker_color=colors, name='WVF Value', showlegend=False, hoverinfo='none'), row=2, col=1)
+                            fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot['WVF_Upper'], line=dict(color='rgba(173, 255, 47, 0.7)', width=1.5, dash='dash'), name='Upper BB', hoverinfo='none'), row=2, col=1)
+                            
+                            # Layout
+                            fig.update_layout(height=800, template='plotly_dark', paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=50, b=10), showlegend=True, legend=dict(orientation="h", yanchor="bottom", y=1.12, xanchor="right", x=0.98), hovermode="x", dragmode='pan')
+                            fig.update_xaxes(showspikes=True, spikemode='across', spikesnap='cursor', spikethickness=1, spikecolor='gray', spikedash='dash', matches='x', showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)')
+                            fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])], rangeselector=dict(buttons=list([dict(count=1, label="1M", step="month", stepmode="backward"), dict(count=3, label="3M", step="month", stepmode="backward"), dict(count=6, label="6M", step="month", stepmode="backward"), dict(count=1, label="1Y", step="year", stepmode="backward"), dict(step="all", label="ALL")]), bgcolor="rgba(54, 58, 69, 0.8)", activecolor="#089981", y=1.02, x=0.01), range=[df_plot.index[-120], df_plot.index[-1]], row=1, col=1)
+                            fig.update_yaxes(autorange="reversed", fixedrange=False, showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)', row=2, col=1)
+                            fig.update_yaxes(fixedrange=False, showgrid=True, gridcolor='rgba(128, 128, 128, 0.15)', row=1, col=1)
+                            
+                            st.plotly_chart(fig, use_container_width=True, config={'scrollZoom': True, 'responsive': True, 'displayModeBar': False})
+                        else:
+                            st.warning(f"No chart data available for {selected_wvf_ticker}")
         except Exception as e:
             st.error(f"Error in WVF Analysis: {e}")
 

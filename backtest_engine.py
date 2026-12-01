@@ -11,6 +11,11 @@ def calculate_indicators(df, lookback=22, bb_length=4, bb_mult=2.0, lb=50, ph=0.
     Aligned 1:1 with TradingView Pine Script (CM_WVF_V3_Ult).
     Calls unified logic from scanner_engine.
     """
+    # [POTETO PROTECT] Standardize column names
+    df = scanner_engine.normalize_ticker_df(df)
+    if df is None or df.empty:
+        return pd.DataFrame()
+
     # Use unified WVF logic from scanner_engine
     d = scanner_engine.calculate_wvf(df, lookback=lookback, bb_length=bb_length, bb_mult=bb_mult, lb=lb, ph=ph)
     

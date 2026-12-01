@@ -11,9 +11,53 @@ import pytz
 # Constants
 SET_TZ = pytz.timezone('Asia/Bangkok')
 
+def normalize_ticker_df(df):
+    """
+    [POTETO PROTECT] Standardize column names and validate data integrity.
+    Prevents KeyError: 'Close' and other common data structure errors.
+    """
+    if df is None or df.empty:
+        return None
+        
+    d = df.copy()
+    
+    # 1. Standardize column names (case-insensitive mapping)
+    col_map = {
+        'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume',
+        'datetime': 'Date', 'timestamp': 'Date'
+    }
+    # Check current columns and rename if a lowercase version exists
+    current_cols = {c.lower(): c for c in d.columns}
+    rename_dict = {}
+    for lower_key, target_name in col_map.items():
+        if lower_key in current_cols and current_cols[lower_key] != target_name:
+            rename_dict[current_cols[lower_key]] = target_name
+            
+    if rename_dict:
+        d = d.rename(columns=rename_dict)
+        
+    # 2. Mandatory Column Validation
+    required_cols = ['Open', 'High', 'Low', 'Close', 'Volume']
+    missing = [c for c in required_cols if c not in d.columns]
+    if missing:
+        print(f"⚠️ Missing mandatory columns: {missing}. Ticker data is invalid.")
+        return None
+        
+    # 3. Clean NaN in mandatory columns to prevent calculation errors
+    d[required_cols] = d[required_cols].fillna(method='ffill').fillna(method='bfill')
+    
+    # Ensure Close is float
+    d['Close'] = pd.to_numeric(d['Close'], errors='coerce')
+    
+    if d['Close'].isna().all():
+        return None
+        
+    return d
+
 def calculate_quant_indicators(df, rsi_period=14, ema_fast=10, ema_slow=50):
     """Unified Indicator Calculation Engine."""
-    d = df.copy()
+    d = normalize_ticker_df(df)
+    if d is None: return pd.DataFrame()
     
     # RSI
     delta = d['Close'].diff()
@@ -49,7 +93,8 @@ def calculate_wvf(df, lookback=22, bb_length=4, bb_mult=2.0, lb=50, ph=0.85):
     Aligned 1:1 with TradingView Pine Script (CM_WVF_V3_Ult).
     Detects market bottoms by measuring price volatility relative to its recent high.
     """
-    d = df.copy()
+    d = normalize_ticker_df(df)
+    if d is None: return pd.DataFrame()
     
     # [POTETO PROTECT] Ensure window parameters are integers and at least 1
     lookback = max(1, int(lookback))
@@ -466,10 +511,14 @@ def core_strategy_scanner(ticker, df_raw, target_date=None, mtf_check=True):
     Unified Core Strategy Scanner (V7). 
     Used by both Manual and Auto scans for 100% consistency.
     """
-    if df_raw is None or len(df_raw) < 100: return None
+    df = normalize_ticker_df(df_raw)
+    if df is None or len(df) < 100: 
+        print(f"⚠️ Skipping {ticker}: Insufficient or invalid data.")
+        return None
 
     # 1. Indicators
-    df = calculate_quant_indicators(df_raw)
+    # calculate_quant_indicators already calls normalize_ticker_df, but we do it here too for safety
+    df = calculate_quant_indicators(df)
     
     # 2. Bullish/Bearish Scan
     bullish = get_pre_breakout_scanner(df_raw, mode='bullish')

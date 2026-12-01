@@ -148,8 +148,8 @@ def get_paper_portfolio_metrics(supabase, live_prices_dict=None):
                 
                 if clean_t in live_prices_dict:
                     live_df = live_prices_dict[clean_t]
-                    if live_df is not None and not live_df.empty:
-                        df.at[i, 'last_price'] = live_df.iloc[-1]['Close']
+                    if live_df is not None and not live_df.empty and 'Close' in live_df.columns:
+                        df.at[i, 'last_price'] = float(live_df.iloc[-1]['Close'])
         
         # Realized PnL (Closed trades)
         closed_trades = df[df['status'] == 'PAPER_CLOSED'].copy()

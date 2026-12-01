@@ -14,13 +14,54 @@ import pytz
 
 SET_TZ = pytz.timezone('Asia/Bangkok')
 
+def normalize_ticker_df(df):
+    """
+    [POTETO PROTECT] Standardize column names and validate data integrity.
+    Prevents KeyError: 'Close' and other common data structure errors.
+    """
+    if df is None or df.empty:
+        return None
+        
+    d = df.copy()
+    
+    # 1. Standardize column names (case-insensitive mapping)
+    col_map = {
+        'open': 'Open', 'high': 'High', 'low': 'Low', 'close': 'Close', 'volume': 'Volume',
+        'datetime': 'Date', 'timestamp': 'Date'
+    }
+    current_cols = {c.lower(): c for c in d.columns}
+    rename_dict = {}
+    for lower_key, target_name in col_map.items():
+        if lower_key in current_cols and current_cols[lower_key] != target_name:
+            rename_dict[current_cols[lower_key]] = target_name
+            
+    if rename_dict:
+        d = d.rename(columns=rename_dict)
+        
+    # 2. Mandatory Column Validation
+    required_cols = ['Open', 'High', 'Low', 'Close', 'Volume']
+    missing = [c for c in required_cols if c not in d.columns]
+    if missing:
+        print(f"⚠️ Missing mandatory columns: {missing}. Ticker data is invalid.")
+        return None
+        
+    # 3. Clean NaN in mandatory columns
+    d[required_cols] = d[required_cols].fillna(method='ffill').fillna(method='bfill')
+    d['Close'] = pd.to_numeric(d['Close'], errors='coerce')
+    
+    if d['Close'].isna().all():
+        return None
+        
+    return d
+
 def validate_and_normalize_price(ticker, df):
     """
     Validates historical OHLCV data against yfinance fast_info['lastPrice'].
     If a significant discrepancy (>15%) is found, normalizes the historical data.
     """
+    df = normalize_ticker_df(df)
     if df is None or df.empty:
-        return df
+        return None
     
     try:
         # 1. Get Live Price from yfinance fast_info
@@ -80,12 +121,13 @@ def evaluate_daily_signals(ticker_data_dict, optimized_params_dict=None):
     }
     
     for ticker, df in ticker_data_dict.items():
-        if df is None or len(df) < 200:
-            continue
-            
         # --- DATA SANITY CHECK & NORMALIZATION ---
         df = validate_and_normalize_price(ticker, df)
         
+        if df is None or len(df) < 200:
+            print(f"⚠️ Skipping {ticker}: Insufficient or invalid data after normalization.")
+            continue
+            
         # Use optimized params if available, else default
         params = default_params.copy()
         if optimized_params_dict and ticker in optimized_params_dict:
