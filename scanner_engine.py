@@ -44,7 +44,7 @@ def normalize_ticker_df(df):
         return None
         
     # 3. Clean NaN in mandatory columns to prevent calculation errors
-    d[required_cols] = d[required_cols].fillna(method='ffill').fillna(method='bfill')
+    d[required_cols] = d[required_cols].ffill().bfill()
     
     # Ensure Close is float
     d['Close'] = pd.to_numeric(d['Close'], errors='coerce')
